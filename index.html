@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GiwaLaunch — Ammora SDK Launchpad on GIWA Sepolia</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f1a;color:#e8ecf6}
+  header{padding:28px 20px 8px;max-width:980px;margin:auto}
+  h1{margin:0;font-size:34px} .sub{color:#9fb0d0;margin-top:6px;line-height:1.5}
+  main{max-width:980px;margin:auto;padding:16px 20px 40px;display:grid;gap:16px}
+  .card{background:#121a2e;border:1px solid #22304f;border-radius:14px;padding:18px}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+  .stat{font-size:26px;font-weight:700}.lbl{color:#9fb0d0;font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  button{background:#4f7cff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input,select{width:100%;background:#0b0f1a;border:1px solid #2b3c5f;color:#e8ecf6;border-radius:10px;padding:10px;margin-top:4px}
+  label{font-size:13px;color:#9fb0d0;display:block;margin-top:12px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{padding:8px 6px;border-bottom:1px solid #22304f;text-align:left;word-break:break-all}
+  .mono{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+  a{color:#8fb2ff} .ok{color:#5eeaa0}.warn{color:#ffd166}.err{color:#ff8a8a}
+  footer{max-width:980px;margin:auto;padding:0 20px 30px;color:#9fb0d0;font-size:13px;line-height:1.6}
+</style>
+<script type="importmap">
+{"imports":{
+  "@ammora-protocol/sdk":"https://esm.sh/@ammora-protocol/sdk@0.4.2",
+  "viem":"https://esm.sh/viem@2.33.0"
+}}
+</script>
+</head>
+<body>
+<header>
+  <h1>🚀 GiwaLaunch</h1>
+  <p class="sub">A token launchpad built with the <b>Ammora SDK 0.4.2</b> (<span class="mono">@ammora-protocol/sdk</span>) on
+  <b>GIWA Sepolia testnet</b> (chain 91342). It reads the live Ammora V4 launch deployment — Config registry,
+  launch factory and registered launch policies — directly from chain, and lets a connected wallet launch a real
+  testnet token under any registered Config. Testnet only: no real funds.</p>
+</header>
+<main>
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Live network</h2><span id="netStatus" class="lbl">connecting…</span></div>
+    <div class="grid" style="margin-top:14px">
+      <div><div class="stat" id="blockNum">—</div><div class="lbl">Latest block (GIWA Sepolia)</div></div>
+      <div><div class="stat" id="configCount">—</div><div class="lbl">Registered launch Configs</div></div>
+      <div><div class="stat">V4</div><div class="lbl">Ammora launch protocol</div></div>
+      <div><div class="stat">91342</div><div class="lbl">Chain ID</div></div>
+    </div>
+    <p class="mono" id="deploymentInfo" style="margin-top:14px;line-height:1.8"></p>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Latest launch policies (Configs)</h2>
+    <button id="refreshBtn">Refresh</button></div>
+    <p class="lbl">Read live via SDK <span class="mono">getAmmoraV4NextConfigId</span> + <span class="mono">getAmmoraV4ConfigAtBlock</span>.</p>
+    <div style="overflow-x:auto"><table>
+      <thead><tr><th>Config</th><th>Status</th><th>Supply</th><th>Decimals</th><th>Creation fee</th><th>Partner recipient</th></tr></thead>
+      <tbody id="configRows"><tr><td colspan="6">Loading from chain…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Launch a token</h2>
+    <button id="connectBtn">Connect wallet</button></div>
+    <p class="lbl" id="walletInfo">No wallet connected. Launching signs with your own wallet on GIWA Sepolia testnet;
+    the transaction is built by SDK <span class="mono">buildCreateAmmoraV4Launch</span> and simulated before you sign.</p>
+    <label>Token name<input id="tokName" value="GiwaLaunch Demo" maxlength="64"></label>
+    <label>Symbol<input id="tokSymbol" value="GLD" maxlength="12"></label>
+    <label>Metadata URI (optional)<input id="tokMeta" placeholder="https://… or ipfs://…"></label>
+    <label>Launch Config ID<input id="configId" type="number" min="0" step="1"></label>
+    <div class="row" style="margin-top:16px">
+      <button id="simulateBtn">Simulate launch</button>
+      <button id="launchBtn" disabled>Launch token (sign in wallet)</button>
+    </div>
+    <p id="launchResult" class="mono" style="line-height:1.8"></p>
+  </section>
+</main>
+<footer>
+  Built for the Ammora Builder Mission with <span class="mono">@ammora-protocol/sdk@0.4.2</span> + viem.
+  Docs: <a href="https://docs.ammora.org/guides/launchpad">docs.ammora.org/guides/launchpad</a> ·
+  Explorer: <a href="https://sepolia-explorer.giwa.io">sepolia-explorer.giwa.io</a> ·
+  Ammora: <a href="https://ammora.org">ammora.org</a>. Testnet demo — tokens have no monetary value.
+</footer>
+
+<script type="module">
+import { createPublicClient, createWalletClient, custom, http, defineChain, formatUnits } from 'viem';
+import {
+  giwaSepoliaAutoRouteDeployment as deployment,
+  getAmmoraV4NextConfigId,
+  getAmmoraV4ConfigAtBlock,
+  buildCreateAmmoraV4Launch,
+} from '@ammora-protocol/sdk';
+
+const chain = defineChain({
+  id: 91342, name: 'GIWA Sepolia',
+  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  rpcUrls: { default: { http: ['https://sepolia-rpc.giwa.io'] } },
+  blockExplorers: { default: { name: 'GIWA Explorer', url: 'https://sepolia-explorer.giwa.io' } },
+});
+const client = createPublicClient({ chain, transport: http() });
+const registry = deployment.contracts.launch.configRegistry;
+const factory = deployment.contracts.launch.factory;
+const $ = id => document.getElementById(id);
+let account = null, latestConfig = null;
+
+$('deploymentInfo').innerHTML =
+  `Config registry: <a target="_blank" href="https://sepolia-explorer.giwa.io/address/${registry}">${registry}</a><br>` +
+  `Launch factory:&nbsp; <a target="_blank" href="https://sepolia-explorer.giwa.io/address/${factory}">${factory}</a><br>` +
+  `Deployment slot: ${deployment.slot} · environment: ${deployment.environment}`;
+
+async function loadLive() {
+  $('netStatus').textContent = 'reading chain…';
+  try {
+    const block = await client.getBlockNumber();
+    const next = await getAmmoraV4NextConfigId(client, registry, block);
+    $('blockNum').textContent = block.toString();
+    $('configCount').textContent = next.toString();
+    $('netStatus').innerHTML = '<span class="ok">● live</span>';
+    const rows = [];
+    for (let id = next - 1n; id >= 0n && rows.length < 6; id--) {
+      const c = await getAmmoraV4ConfigAtBlock(client, registry, id, block);
+      if (latestConfig === null && c.enabled) {
+        latestConfig = { id, cfg: c };
+        if (!$('configId').value) $('configId').value = id.toString();
+      }
+      rows.push(`<tr><td>#${id}</td><td>${c.enabled ? '<span class="ok">enabled</span>' : '<span class="warn">disabled</span>'}</td>` +
+        `<td>${formatUnits(c.config.totalSupply, c.config.tokenDecimals)}</td><td>${c.config.tokenDecimals}</td>` +
+        `<td>${c.config.poolCreationFee === 0n ? 'free' : formatUnits(c.config.poolCreationFee, 18) + ' ETH'}</td>` +
+        `<td class="mono">${c.config.partnerRecipient}</td></tr>`);
+    }
+    $('configRows').innerHTML = rows.join('') || '<tr><td colspan="6">No configs yet</td></tr>';
+  } catch (e) {
+    $('netStatus').innerHTML = '<span class="err">RPC error</span>';
+    $('configRows').innerHTML = `<tr><td colspan="6" class="err">${e.shortMessage || e.message}</td></tr>`;
+  }
+}
+$('refreshBtn').onclick = loadLive;
+loadLive();
+
+async function buildTx() {
+  const id = BigInt($('configId').value || '0');
+  const block = await client.getBlockNumber();
+  const c = await getAmmoraV4ConfigAtBlock(client, registry, id, block);
+  if (!c.enabled) throw new Error(`Config #${id} is disabled`);
+  const tx = buildCreateAmmoraV4Launch({
+    name: $('tokName').value.trim() || 'GiwaLaunch Demo',
+    symbol: ($('tokSymbol').value.trim() || 'GLD').toUpperCase(),
+    metadataURI: $('tokMeta').value.trim(),
+    creatorMetadataURI: '',
+    tokenDecimals: c.config.tokenDecimals,
+  }, id, c.config.poolCreationFee);
+  return { id, cfg: c, tx };
+}
+
+$('simulateBtn').onclick = async () => {
+  $('launchResult').textContent = 'Simulating via eth_call…';
+  try {
+    const { id, tx } = await buildTx();
+    const from = account || '0x671780C33Ccb432dfcF33A166239b03C6f1E9513';
+    const r = await client.call({ account: from, to: factory, data: tx.data, value: tx.value });
+    $('launchResult').innerHTML =
+      `<span class="ok">Simulation OK</span> — Config #${id}, value ${formatUnits(tx.value, 18)} ETH<br>` +
+      `Predicted token/curve return: <span class="mono">${r.data}</span><br>` +
+      `Calldata: ${tx.data.slice(0, 42)}… (${(tx.data.length - 2) / 2} bytes) → factory ${factory}`;
+  } catch (e) {
+    $('launchResult').innerHTML = `<span class="err">Simulation failed: ${e.shortMessage || e.message}</span>`;
+  }
+};
+
+$('connectBtn').onclick = async () => {
+  if (!window.ethereum) { $('walletInfo').innerHTML = '<span class="err">No injected wallet found. Open this page in Bitget Wallet / MetaMask browser.</span>'; return; }
+  try {
+    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    account = accounts[0];
+    try {
+      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x164ce' }] });
+    } catch (e) {
+      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
+        chainId: '0x164ce', chainName: 'GIWA Sepolia',
+        nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+        rpcUrls: ['https://sepolia-rpc.giwa.io'], blockExplorerUrls: ['https://sepolia-explorer.giwa.io'],
+      }]});
+    }
+    const bal = await client.getBalance({ address: account });
+    $('walletInfo').innerHTML = `Connected: <span class="mono">${account}</span> · ${formatUnits(bal, 18)} GIWA Sepolia ETH (testnet)`;
+    $('connectBtn').textContent = 'Wallet connected';
+    $('launchBtn').disabled = false;
+  } catch (e) {
+    $('walletInfo').innerHTML = `<span class="err">${e.message}</span>`;
+  }
+};
+
+$('launchBtn').onclick = async () => {
+  if (!account) return;
+  $('launchResult').textContent = 'Preparing transaction… review it in your wallet.';
+  try {
+    const { id, tx } = await buildTx();
+    const wallet = createWalletClient({ chain, transport: custom(window.ethereum) });
+    const hash = await wallet.sendTransaction({ account, to: factory, data: tx.data, value: tx.value });
+    $('launchResult').innerHTML =
+      `<span class="ok">Launch submitted</span> under Config #${id}<br>Tx: <a target="_blank" ` +
+      `href="https://sepolia-explorer.giwa.io/tx/${hash}">${hash}</a>`;
+  } catch (e) {
+    $('launchResult').innerHTML = `<span class="err">${e.shortMessage || e.message}</span>`;
+  }
+};
+</script>
+</body>
+</html>
