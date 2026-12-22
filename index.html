@@ -25,12 +25,6 @@
   a{color:#8fb2ff} .ok{color:#5eeaa0}.warn{color:#ffd166}.err{color:#ff8a8a}
   footer{max-width:980px;margin:auto;padding:0 20px 30px;color:#9fb0d0;font-size:13px;line-height:1.6}
 </style>
-<script type="importmap">
-{"imports":{
-  "@ammora-protocol/sdk":"https://esm.sh/@ammora-protocol/sdk@0.4.2",
-  "viem":"https://esm.sh/viem@2.33.0"
-}}
-</script>
 </head>
 <body>
 <header>
@@ -55,7 +49,9 @@
   <section class="card">
     <div class="row"><h2 style="margin:0">Latest launch policies (Configs)</h2>
     <button id="refreshBtn">Refresh</button></div>
-    <p class="lbl">Read live via SDK <span class="mono">getAmmoraV4NextConfigId</span> + <span class="mono">getAmmoraV4ConfigAtBlock</span>.</p>
+    <p class="lbl">Read live from the Ammora V4 Config registry (<span class="mono">nextConfigId</span> +
+    <span class="mono">get</span> + <span class="mono">enabled</span>) via GIWA Sepolia JSON-RPC.
+    The Ammora SDK is loaded on demand to build launch transactions.</p>
     <div style="overflow-x:auto"><table>
       <thead><tr><th>Config</th><th>Status</th><th>Supply</th><th>Decimals</th><th>Creation fee</th><th>Partner recipient</th></tr></thead>
       <tbody id="configRows"><tr><td colspan="6">Loading from chain…</td></tr></tbody>
@@ -85,127 +81,241 @@
   Ammora: <a href="https://ammora.org">ammora.org</a>. Testnet demo — tokens have no monetary value.
 </footer>
 
-<script type="module">
-import { createPublicClient, createWalletClient, custom, http, defineChain, formatUnits } from 'viem';
-import {
-  giwaSepoliaAutoRouteDeployment as deployment,
-  getAmmoraV4NextConfigId,
-  getAmmoraV4ConfigAtBlock,
-  buildCreateAmmoraV4Launch,
-} from '@ammora-protocol/sdk';
+<script>
+'use strict';
+/* GiwaLaunch live data path: plain fetch JSON-RPC, no module imports, so the
+   page works even where import maps / CDN module loading fail (e.g. some
+   in-wallet browsers). The Ammora SDK is lazy-loaded only to build the
+   launch transaction, with a built-in ABI encoder as fallback. */
+var RPC = 'https://sepolia-rpc.giwa.io';
+var REGISTRY = '0x6d043014972b87406C4757a5f2d655A24e0b0aF9';
+var FACTORY = '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA';
+var EXPLORER = 'https://sepolia-explorer.giwa.io';
+var SEL = {
+  nextConfigId: '0x99d726c7',          /* nextConfigId() */
+  get: '0x9507d39a',                   /* get(uint256) */
+  enabled: '0x76e5c0de',               /* enabled(uint256) */
+  createLaunch: '0x697511bc'           /* createLaunchWithTokenConfig(string,string,string,string,uint256,uint8) */
+};
+/* Public address used only as the eth_call sender for simulation. */
+var SIM_FROM = '0x671780C33Ccb432dfcF33A166239b03C6f1E9513';
 
-const chain = defineChain({
-  id: 91342, name: 'GIWA Sepolia',
-  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-  rpcUrls: { default: { http: ['https://sepolia-rpc.giwa.io'] } },
-  blockExplorers: { default: { name: 'GIWA Explorer', url: 'https://sepolia-explorer.giwa.io' } },
-});
-const client = createPublicClient({ chain, transport: http() });
-const registry = deployment.contracts.launch.configRegistry;
-const factory = deployment.contracts.launch.factory;
-const $ = id => document.getElementById(id);
-let account = null, latestConfig = null;
+var $ = function (id) { return document.getElementById(id); };
+var account = null;
+
+function rpc(method, params, timeoutMs) {
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 12000) : null;
+  return fetch(RPC, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: method, params: params }),
+    signal: ctrl ? ctrl.signal : undefined
+  }).then(function (r) {
+    if (timer) clearTimeout(timer);
+    if (!r.ok) throw new Error('RPC HTTP ' + r.status);
+    return r.json();
+  }).then(function (j) {
+    if (j.error) {
+      var e = new Error(j.error.message || 'RPC error');
+      e.data = j.error.data;
+      throw e;
+    }
+    return j.result;
+  }, function (err) {
+    if (timer) clearTimeout(timer);
+    if (err && err.name === 'AbortError') throw new Error('RPC timeout — GIWA Sepolia RPC did not answer in time. Tap Refresh to retry.');
+    throw new Error('Cannot reach GIWA Sepolia RPC (' + (err && err.message ? err.message : err) + '). Check connection, then tap Refresh.');
+  });
+}
+function ethCall(to, data) { return rpc('eth_call', [{ to: to, data: data }, 'latest']); }
+function word(n) { return BigInt(n).toString(16).padStart(64, '0'); }
+function words(hex) {
+  var h = hex.slice(2), out = [];
+  for (var i = 0; i + 64 <= h.length; i += 64) out.push(h.slice(i, i + 64));
+  return out;
+}
+function fmtUnits(v, dec) {
+  var s = v.toString().padStart(dec + 1, '0');
+  var whole = dec ? s.slice(0, -dec) : s;
+  var frac = dec ? s.slice(-dec).replace(/0+$/, '') : '';
+  return frac ? whole + '.' + frac : whole;
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, function (c) {
+  return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+/* Config tuple words: 0 quoteToken, 1 partnerRecipient, 2 poolCreationFee,
+   3 totalSupply, 4 tokenDecimals (rest unused here). */
+function decodeConfig(hex) {
+  var w = words(hex);
+  if (w.length < 5) throw new Error('Unexpected config data from chain');
+  return {
+    partnerRecipient: '0x' + w[1].slice(24),
+    poolCreationFee: BigInt('0x' + w[2]),
+    totalSupply: BigInt('0x' + w[3]),
+    tokenDecimals: Number(BigInt('0x' + w[4]))
+  };
+}
+function fetchConfig(id) {
+  return Promise.all([
+    ethCall(REGISTRY, SEL.get + word(id)),
+    ethCall(REGISTRY, SEL.enabled + word(id))
+  ]).then(function (r) {
+    return { id: id, cfg: decodeConfig(r[0]), enabled: BigInt(r[1]) !== 0n };
+  });
+}
 
 $('deploymentInfo').innerHTML =
-  `Config registry: <a target="_blank" href="https://sepolia-explorer.giwa.io/address/${registry}">${registry}</a><br>` +
-  `Launch factory:&nbsp; <a target="_blank" href="https://sepolia-explorer.giwa.io/address/${factory}">${factory}</a><br>` +
-  `Deployment slot: ${deployment.slot} · environment: ${deployment.environment}`;
+  'Config registry: <a target="_blank" href="' + EXPLORER + '/address/' + REGISTRY + '">' + REGISTRY + '</a><br>' +
+  'Launch factory:&nbsp; <a target="_blank" href="' + EXPLORER + '/address/' + FACTORY + '">' + FACTORY + '</a><br>' +
+  'Deployment slot: v4-auto-route-20260917 · environment: testnet';
 
-async function loadLive() {
+function loadLive() {
   $('netStatus').textContent = 'reading chain…';
-  try {
-    const block = await client.getBlockNumber();
-    const next = await getAmmoraV4NextConfigId(client, registry, block);
+  return Promise.all([
+    rpc('eth_blockNumber', []),
+    ethCall(REGISTRY, SEL.nextConfigId)
+  ]).then(function (r) {
+    var block = BigInt(r[0]);
+    var next = BigInt(r[1]);
     $('blockNum').textContent = block.toString();
     $('configCount').textContent = next.toString();
     $('netStatus').innerHTML = '<span class="ok">● live</span>';
-    const rows = [];
-    for (let id = next - 1n; id >= 0n && rows.length < 6; id--) {
-      const c = await getAmmoraV4ConfigAtBlock(client, registry, id, block);
-      if (latestConfig === null && c.enabled) {
-        latestConfig = { id, cfg: c };
-        if (!$('configId').value) $('configId').value = id.toString();
-      }
-      rows.push(`<tr><td>#${id}</td><td>${c.enabled ? '<span class="ok">enabled</span>' : '<span class="warn">disabled</span>'}</td>` +
-        `<td>${formatUnits(c.config.totalSupply, c.config.tokenDecimals)}</td><td>${c.config.tokenDecimals}</td>` +
-        `<td>${c.config.poolCreationFee === 0n ? 'free' : formatUnits(c.config.poolCreationFee, 18) + ' ETH'}</td>` +
-        `<td class="mono">${c.config.partnerRecipient}</td></tr>`);
-    }
-    $('configRows').innerHTML = rows.join('') || '<tr><td colspan="6">No configs yet</td></tr>';
-  } catch (e) {
+    var ids = [];
+    for (var id = next - 1n; id >= 0n && ids.length < 6; id--) ids.push(id);
+    return Promise.all(ids.map(fetchConfig)).then(function (list) {
+      var rows = list.map(function (c) {
+        return '<tr><td>#' + c.id + '</td><td>' +
+          (c.enabled ? '<span class="ok">enabled</span>' : '<span class="warn">disabled</span>') + '</td>' +
+          '<td>' + fmtUnits(c.cfg.totalSupply, c.cfg.tokenDecimals) + '</td><td>' + c.cfg.tokenDecimals + '</td>' +
+          '<td>' + (c.cfg.poolCreationFee === 0n ? 'free' : fmtUnits(c.cfg.poolCreationFee, 18) + ' ETH') + '</td>' +
+          '<td class="mono">' + c.cfg.partnerRecipient + '</td></tr>';
+      });
+      $('configRows').innerHTML = rows.join('') || '<tr><td colspan="6">No configs yet</td></tr>';
+      var firstEnabled = list.filter(function (c) { return c.enabled; })[0];
+      if (firstEnabled && !$('configId').value) $('configId').value = firstEnabled.id.toString();
+    });
+  }).catch(function (e) {
     $('netStatus').innerHTML = '<span class="err">RPC error</span>';
-    $('configRows').innerHTML = `<tr><td colspan="6" class="err">${e.shortMessage || e.message}</td></tr>`;
-  }
+    $('configRows').innerHTML = '<tr><td colspan="6" class="err">' + esc(e.message) + '</td></tr>';
+  });
 }
 $('refreshBtn').onclick = loadLive;
 loadLive();
 
-async function buildTx() {
-  const id = BigInt($('configId').value || '0');
-  const block = await client.getBlockNumber();
-  const c = await getAmmoraV4ConfigAtBlock(client, registry, id, block);
-  if (!c.enabled) throw new Error(`Config #${id} is disabled`);
-  const tx = buildCreateAmmoraV4Launch({
-    name: $('tokName').value.trim() || 'GiwaLaunch Demo',
-    symbol: ($('tokSymbol').value.trim() || 'GLD').toUpperCase(),
-    metadataURI: $('tokMeta').value.trim(),
-    creatorMetadataURI: '',
-    tokenDecimals: c.config.tokenDecimals,
-  }, id, c.config.poolCreationFee);
-  return { id, cfg: c, tx };
+/* --- Launch transaction building: Ammora SDK lazy import, ABI fallback --- */
+function encStr(s) {
+  var b = new TextEncoder().encode(s), h = '';
+  for (var i = 0; i < b.length; i++) h += b[i].toString(16).padStart(2, '0');
+  return word(b.length) + h.padEnd(Math.ceil(b.length / 32) * 64, '0');
+}
+function encodeCreateLaunch(name, symbol, meta, creatorMeta, configId, decimals) {
+  var parts = [name, symbol, meta, creatorMeta].map(encStr);
+  var off = 6 * 32, heads = [];
+  parts.forEach(function (p) { heads.push(word(off)); off += p.length / 2; });
+  return SEL.createLaunch + heads.join('') + word(configId) + word(decimals) + parts.join('');
 }
 
-$('simulateBtn').onclick = async () => {
-  $('launchResult').textContent = 'Simulating via eth_call…';
-  try {
-    const { id, tx } = await buildTx();
-    const from = account || '0x671780C33Ccb432dfcF33A166239b03C6f1E9513';
-    const r = await client.call({ account: from, to: factory, data: tx.data, value: tx.value });
-    $('launchResult').innerHTML =
-      `<span class="ok">Simulation OK</span> — Config #${id}, value ${formatUnits(tx.value, 18)} ETH<br>` +
-      `Predicted token/curve return: <span class="mono">${r.data}</span><br>` +
-      `Calldata: ${tx.data.slice(0, 42)}… (${(tx.data.length - 2) / 2} bytes) → factory ${factory}`;
-  } catch (e) {
-    $('launchResult').innerHTML = `<span class="err">Simulation failed: ${e.shortMessage || e.message}</span>`;
+var sdkPromise = null;
+function loadSdk() {
+  if (!sdkPromise) {
+    sdkPromise = Promise.race([
+      import('https://esm.sh/@ammora-protocol/sdk@0.4.2'),
+      new Promise(function (_, rej) {
+        setTimeout(function () { rej(new Error('SDK load timeout')); }, 15000);
+      })
+    ]).catch(function (e) { sdkPromise = null; throw e; });
   }
+  return sdkPromise;
+}
+
+function buildTx() {
+  var id = BigInt($('configId').value || '0');
+  var name = $('tokName').value.trim() || 'GiwaLaunch Demo';
+  var symbol = ($('tokSymbol').value.trim() || 'GLD').toUpperCase();
+  var meta = $('tokMeta').value.trim();
+  return fetchConfig(id).then(function (c) {
+    if (!c.enabled) throw new Error('Config #' + id + ' is disabled');
+    var fallback = function (why) {
+      return { id: id, cfg: c.cfg, via: 'built-in ABI encoder (' + why + ')',
+               data: encodeCreateLaunch(name, symbol, meta, '', id, c.cfg.tokenDecimals),
+               value: c.cfg.poolCreationFee };
+    };
+    return loadSdk().then(function (sdk) {
+      var tx = sdk.buildCreateAmmoraV4Launch({
+        name: name, symbol: symbol, metadataURI: meta, creatorMetadataURI: '',
+        tokenDecimals: c.cfg.tokenDecimals
+      }, id, c.cfg.poolCreationFee);
+      return { id: id, cfg: c.cfg, via: 'Ammora SDK buildCreateAmmoraV4Launch',
+               data: tx.data, value: BigInt(tx.value) };
+    }).catch(function () { return fallback('SDK CDN unreachable'); });
+  });
+}
+
+$('simulateBtn').onclick = function () {
+  $('launchResult').textContent = 'Simulating via eth_call…';
+  buildTx().then(function (t) {
+    return rpc('eth_call', [{
+      from: account || SIM_FROM, to: FACTORY, data: t.data,
+      value: '0x' + t.value.toString(16)
+    }, 'latest']).then(function (ret) {
+      $('launchResult').innerHTML =
+        '<span class="ok">Simulation OK</span> — Config #' + t.id +
+        ', value ' + fmtUnits(t.value, 18) + ' ETH, built via ' + esc(t.via) + '<br>' +
+        'Predicted token/curve return: <span class="mono">' + esc(ret) + '</span><br>' +
+        'Calldata: ' + t.data.slice(0, 42) + '… (' + (t.data.length - 2) / 2 + ' bytes) → factory ' + FACTORY;
+    });
+  }).catch(function (e) {
+    $('launchResult').innerHTML = '<span class="err">Simulation failed: ' + esc(e.message) +
+      (e.data ? ' (' + esc(e.data) + ')' : '') + '</span>';
+  });
 };
 
-$('connectBtn').onclick = async () => {
-  if (!window.ethereum) { $('walletInfo').innerHTML = '<span class="err">No injected wallet found. Open this page in Bitget Wallet / MetaMask browser.</span>'; return; }
-  try {
-    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+$('connectBtn').onclick = function () {
+  if (!window.ethereum) {
+    $('walletInfo').innerHTML = '<span class="err">No injected wallet found. Open this page in Bitget Wallet / MetaMask browser.</span>';
+    return;
+  }
+  window.ethereum.request({ method: 'eth_requestAccounts' }).then(function (accounts) {
     account = accounts[0];
-    try {
-      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x164ce' }] });
-    } catch (e) {
-      if (e.code === 4902) await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
-        chainId: '0x164ce', chainName: 'GIWA Sepolia',
-        nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-        rpcUrls: ['https://sepolia-rpc.giwa.io'], blockExplorerUrls: ['https://sepolia-explorer.giwa.io'],
-      }]});
-    }
-    const bal = await client.getBalance({ address: account });
-    $('walletInfo').innerHTML = `Connected: <span class="mono">${account}</span> · ${formatUnits(bal, 18)} GIWA Sepolia ETH (testnet)`;
+    return window.ethereum.request({
+      method: 'wallet_switchEthereumChain', params: [{ chainId: '0x164ce' }]
+    }).catch(function (e) {
+      if (e && e.code === 4902) {
+        return window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
+          chainId: '0x164ce', chainName: 'GIWA Sepolia',
+          nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+          rpcUrls: [RPC], blockExplorerUrls: [EXPLORER]
+        }] });
+      }
+      throw e;
+    });
+  }).then(function () {
+    return rpc('eth_getBalance', [account, 'latest']);
+  }).then(function (balHex) {
+    $('walletInfo').innerHTML = 'Connected: <span class="mono">' + account + '</span> · ' +
+      fmtUnits(BigInt(balHex), 18) + ' GIWA Sepolia ETH (testnet)';
     $('connectBtn').textContent = 'Wallet connected';
     $('launchBtn').disabled = false;
-  } catch (e) {
-    $('walletInfo').innerHTML = `<span class="err">${e.message}</span>`;
-  }
+  }).catch(function (e) {
+    $('walletInfo').innerHTML = '<span class="err">' + esc(e.message || e) + '</span>';
+  });
 };
 
-$('launchBtn').onclick = async () => {
+$('launchBtn').onclick = function () {
   if (!account) return;
   $('launchResult').textContent = 'Preparing transaction… review it in your wallet.';
-  try {
-    const { id, tx } = await buildTx();
-    const wallet = createWalletClient({ chain, transport: custom(window.ethereum) });
-    const hash = await wallet.sendTransaction({ account, to: factory, data: tx.data, value: tx.value });
-    $('launchResult').innerHTML =
-      `<span class="ok">Launch submitted</span> under Config #${id}<br>Tx: <a target="_blank" ` +
-      `href="https://sepolia-explorer.giwa.io/tx/${hash}">${hash}</a>`;
-  } catch (e) {
-    $('launchResult').innerHTML = `<span class="err">${e.shortMessage || e.message}</span>`;
-  }
+  buildTx().then(function (t) {
+    return window.ethereum.request({ method: 'eth_sendTransaction', params: [{
+      from: account, to: FACTORY, data: t.data, value: '0x' + t.value.toString(16)
+    }] }).then(function (hash) {
+      $('launchResult').innerHTML =
+        '<span class="ok">Launch submitted</span> under Config #' + t.id + '<br>Tx: <a target="_blank" href="' +
+        EXPLORER + '/tx/' + hash + '">' + hash + '</a>';
+    });
+  }).catch(function (e) {
+    $('launchResult').innerHTML = '<span class="err">' + esc(e.message || e) + '</span>';
+  });
 };
 </script>
 </body>
