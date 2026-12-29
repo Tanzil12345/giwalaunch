@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GiwaLaunch — Ammora SDK Launchpad on GIWA Sepolia</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0f1a;color:#e8ecf6}
+  header{padding:28px 20px 8px;max-width:980px;margin:auto}
+  h1{margin:0;font-size:34px} .sub{color:#9fb0d0;margin-top:6px;line-height:1.5}
+  main{max-width:980px;margin:auto;padding:16px 20px 40px;display:grid;gap:16px}
+  .card{background:#121a2e;border:1px solid #22304f;border-radius:14px;padding:18px}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+  .stat{font-size:26px;font-weight:700}.lbl{color:#9fb0d0;font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  button{background:#4f7cff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input,select{width:100%;background:#0b0f1a;border:1px solid #2b3c5f;color:#e8ecf6;border-radius:10px;padding:10px;margin-top:4px}
+  label{font-size:13px;color:#9fb0d0;display:block;margin-top:12px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{padding:8px 6px;border-bottom:1px solid #22304f;text-align:left;word-break:break-all}
+  .mono{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+  a{color:#8fb2ff} .ok{color:#5eeaa0}.warn{color:#ffd166}.err{color:#ff8a8a}
+  footer{max-width:980px;margin:auto;padding:0 20px 30px;color:#9fb0d0;font-size:13px;line-height:1.6}
+</style>
+</head>
+<body>
+<header>
+  <h1>🚀 GiwaLaunch</h1>
+  <p class="sub">A token launchpad built with the <b>Ammora SDK 0.4.4</b> (<span class="mono">@ammora-protocol/sdk</span>) on
+  <b>GIWA Sepolia testnet</b> (chain 91342). It reads the live Ammora V4 launch deployment — Config registry,
+  launch factory and registered launch policies — directly from chain, and lets a connected wallet launch a real
+  testnet token under any registered Config, trade it on the bonding curve, and track graduation.
+  Operator (owner) fee preference: <b>1.5%</b> — the actual fee of a curve is read live from chain and shown before you sign.
+  Testnet only: no real funds.</p>
+</header>
+<main>
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Live network</h2><span id="netStatus" class="lbl">connecting…</span></div>
+    <div class="grid" style="margin-top:14px">
+      <div><div class="stat" id="blockNum">—</div><div class="lbl">Latest block (GIWA Sepolia)</div></div>
+      <div><div class="stat" id="configCount">—</div><div class="lbl">Registered launch Configs</div></div>
+      <div><div class="stat">1.5%</div><div class="lbl">Owner fee preference (V4 protocol)</div></div>
+      <div><div class="stat">91342</div><div class="lbl">Chain ID</div></div>
+    </div>
+    <p class="mono" id="deploymentInfo" style="margin-top:14px;line-height:1.8"></p>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Latest launch policies (Configs)</h2>
+    <button id="refreshBtn">Refresh</button></div>
+    <p class="lbl">Read live from the Ammora V4 Config registry (<span class="mono">nextConfigId</span> +
+    <span class="mono">get</span> + <span class="mono">enabled</span>) via GIWA Sepolia JSON-RPC.
+    The Ammora SDK is loaded on demand to build launch transactions.</p>
+    <div style="overflow-x:auto"><table>
+      <thead><tr><th>Config</th><th>Status</th><th>Supply</th><th>Decimals</th><th>Creation fee</th><th>Partner recipient</th></tr></thead>
+      <tbody id="configRows"><tr><td colspan="6">Loading from chain…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Launch a token</h2>
+    <button id="connectBtn">Connect wallet</button></div>
+    <p class="lbl" id="walletInfo">No wallet connected. Launching signs with your own wallet on GIWA Sepolia testnet;
+    the transaction is built by SDK <span class="mono">buildCreateAmmoraV4Launch</span> and simulated before you sign.</p>
+    <label>Token name<input id="tokName" value="GiwaLaunch Demo" maxlength="64"></label>
+    <label>Symbol<input id="tokSymbol" value="GLD" maxlength="12"></label>
+    <label>Metadata URI (optional)<input id="tokMeta" placeholder="https://… or ipfs://…"></label>
+    <label>Launch Config ID<input id="configId" type="number" min="0" step="1"></label>
+    <div class="row" style="margin-top:16px">
+      <button id="simulateBtn">Simulate launch</button>
+      <button id="launchBtn" disabled>Launch token (sign in wallet)</button>
+    </div>
+    <p id="launchResult" class="mono" style="line-height:1.8"></p>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Trade on the bonding curve</h2>
+    <span class="lbl">SDK AmmoraV4LaunchCurveClient</span></div>
+    <p class="lbl">Paste a launch curve address. Quote first: the plan, expected output, minimum output
+    (slippage floor) and the curve fee are shown before any wallet signature. Buy spends the quote token
+    (usually WETH); sell spends the launched token. An ERC-20 approval may be requested first.</p>
+    <label>Curve address<input id="curveAddr" placeholder="0x…"></label>
+    <div class="grid">
+      <label>Side<select id="tradeSide"><option value="buy">Buy (quote → token)</option>
+      <option value="sell">Sell (token → quote)</option></select></label>
+      <label>Amount in (human units)<input id="tradeAmount" value="0.001" inputmode="decimal"></label>
+      <label>Input token decimals<input id="tradeDecimals" type="number" value="18" min="0" max="36"></label>
+      <label>Slippage (bps)<input id="tradeSlippage" type="number" value="100" min="0" max="5000"></label>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button id="quoteBtn">Quote trade</button>
+      <button id="approveBtn" disabled>Approve input token</button>
+      <button id="tradeBtn" disabled>Execute trade (sign in wallet)</button>
+    </div>
+    <p id="tradeResult" class="mono" style="line-height:1.8"></p>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 style="margin:0">Graduation view</h2>
+    <button id="gradBtn">Check graduation</button></div>
+    <p class="lbl">Reads the same curve via SDK <span class="mono">getState</span> +
+    <span class="mono">getMigrationProgressAtBlock</span>: status, reserves, fee, migration target and
+    canonical pool after graduation. Migration is a separate permissionless transaction once the curve
+    is ReadyToMigrate.</p>
+    <div style="background:#0b0f1a;border:1px solid #2b3c5f;border-radius:10px;height:14px;overflow:hidden">
+      <div id="gradBar" style="height:100%;width:0%;background:#5eeaa0"></div></div>
+    <p id="gradResult" class="mono" style="line-height:1.8">Enter a curve address above, then check graduation.</p>
+    <div class="row"><button id="migrateBtn" disabled>Migrate to pool (sign in wallet)</button></div>
+  </section>
+</main>
+<footer>
+  Built for the Ammora Builder Mission with <span class="mono">@ammora-protocol/sdk@0.4.4</span> + viem.
+  Docs: <a href="https://docs.ammora.org/guides/launchpad">docs.ammora.org/guides/launchpad</a> ·
+  Explorer: <a href="https://sepolia-explorer.giwa.io">sepolia-explorer.giwa.io</a> ·
+  Ammora: <a href="https://ammora.org">ammora.org</a>. Testnet demo — tokens have no monetary value.
+</footer>
+
+<script>
+'use strict';
+/* GiwaLaunch live data path: plain fetch JSON-RPC, no module imports, so the
+   page works even where import maps / CDN module loading fail (e.g. some
+   in-wallet browsers). The Ammora SDK is lazy-loaded only to build the
+   launch transaction, with a built-in ABI encoder as fallback. */
+var RPC = 'https://sepolia-rpc.giwa.io';
+var REGISTRY = '0x6d043014972b87406C4757a5f2d655A24e0b0aF9';
+var FACTORY = '0x35353a2Dab7426EcCAe6f5FB267702a542ab68fA';
+var FEE_POLICY = '0x17B44C14F640fD429740FA3220f47a567c62725C';
+var OWNER_FEE_BPS = 150; /* 1.5% operator preference; actual curve fee is read live */
+var EXPLORER = 'https://sepolia-explorer.giwa.io';
+var SEL = {
+  nextConfigId: '0x99d726c7',          /* nextConfigId() */
+  get: '0x9507d39a',                   /* get(uint256) */
+  enabled: '0x76e5c0de',               /* enabled(uint256) */
+  createLaunch: '0x697511bc'           /* createLaunchWithTokenConfig(string,string,string,string,uint256,uint8) */
+};
+/* Public address used only as the eth_call sender for simulation. */
+var SIM_FROM = '0x671780C33Ccb432dfcF33A166239b03C6f1E9513';
+
+var $ = function (id) { return document.getElementById(id); };
+var account = null;
+
+function rpc(method, params, timeoutMs) {
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 12000) : null;
+  return fetch(RPC, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: method, params: params }),
+    signal: ctrl ? ctrl.signal : undefined
+  }).then(function (r) {
+    if (timer) clearTimeout(timer);
+    if (!r.ok) throw new Error('RPC HTTP ' + r.status);
+    return r.json();
+  }).then(function (j) {
+    if (j.error) {
+      var e = new Error(j.error.message || 'RPC error');
+      e.data = j.error.data;
+      throw e;
+    }
+    return j.result;
+  }, function (err) {
+    if (timer) clearTimeout(timer);
+    if (err && err.name === 'AbortError') throw new Error('RPC timeout — GIWA Sepolia RPC did not answer in time. Tap Refresh to retry.');
+    throw new Error('Cannot reach GIWA Sepolia RPC (' + (err && err.message ? err.message : err) + '). Check connection, then tap Refresh.');
+  });
+}
+function ethCall(to, data) { return rpc('eth_call', [{ to: to, data: data }, 'latest']); }
+function word(n) { return BigInt(n).toString(16).padStart(64, '0'); }
+function words(hex) {
+  var h = hex.slice(2), out = [];
+  for (var i = 0; i + 64 <= h.length; i += 64) out.push(h.slice(i, i + 64));
+  return out;
+}
+function fmtUnits(v, dec) {
+  var s = v.toString().padStart(dec + 1, '0');
+  var whole = dec ? s.slice(0, -dec) : s;
+  var frac = dec ? s.slice(-dec).replace(/0+$/, '') : '';
+  return frac ? whole + '.' + frac : whole;
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, function (c) {
+  return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+/* Config tuple words: 0 quoteToken, 1 partnerRecipient, 2 poolCreationFee,
+   3 totalSupply, 4 tokenDecimals (rest unused here). */
+function decodeConfig(hex) {
+  var w = words(hex);
+  if (w.length < 5) throw new Error('Unexpected config data from chain');
+  return {
+    partnerRecipient: '0x' + w[1].slice(24),
+    poolCreationFee: BigInt('0x' + w[2]),
+    totalSupply: BigInt('0x' + w[3]),
+    tokenDecimals: Number(BigInt('0x' + w[4]))
+  };
+}
+function fetchConfig(id) {
+  return Promise.all([
+    ethCall(REGISTRY, SEL.get + word(id)),
+    ethCall(REGISTRY, SEL.enabled + word(id))
+  ]).then(function (r) {
+    return { id: id, cfg: decodeConfig(r[0]), enabled: BigInt(r[1]) !== 0n };
+  });
+}
+
+$('deploymentInfo').innerHTML =
+  'Config registry: <a target="_blank" href="' + EXPLORER + '/address/' + REGISTRY + '">' + REGISTRY + '</a><br>' +
+  'Launch factory:&nbsp; <a target="_blank" href="' + EXPLORER + '/address/' + FACTORY + '">' + FACTORY + '</a><br>' +
+  'Deployment slot: v4-auto-route-20260917 · environment: testnet';
+
+function loadLive() {
+  $('netStatus').textContent = 'reading chain…';
+  return Promise.all([
+    rpc('eth_blockNumber', []),
+    ethCall(REGISTRY, SEL.nextConfigId)
+  ]).then(function (r) {
+    var block = BigInt(r[0]);
+    var next = BigInt(r[1]);
+    $('blockNum').textContent = block.toString();
+    $('configCount').textContent = next.toString();
+    $('netStatus').innerHTML = '<span class="ok">● live</span>';
+    var ids = [];
+    for (var id = next - 1n; id >= 0n && ids.length < 6; id--) ids.push(id);
+    return Promise.all(ids.map(fetchConfig)).then(function (list) {
+      var rows = list.map(function (c) {
+        return '<tr><td>#' + c.id + '</td><td>' +
+          (c.enabled ? '<span class="ok">enabled</span>' : '<span class="warn">disabled</span>') + '</td>' +
+          '<td>' + fmtUnits(c.cfg.totalSupply, c.cfg.tokenDecimals) + '</td><td>' + c.cfg.tokenDecimals + '</td>' +
+          '<td>' + (c.cfg.poolCreationFee === 0n ? 'free' : fmtUnits(c.cfg.poolCreationFee, 18) + ' ETH') + '</td>' +
+          '<td class="mono">' + c.cfg.partnerRecipient + '</td></tr>';
+      });
+      $('configRows').innerHTML = rows.join('') || '<tr><td colspan="6">No configs yet</td></tr>';
+      var firstEnabled = list.filter(function (c) { return c.enabled; })[0];
+      if (firstEnabled && !$('configId').value) $('configId').value = firstEnabled.id.toString();
+    });
+  }).catch(function (e) {
+    $('netStatus').innerHTML = '<span class="err">RPC error</span>';
+    $('configRows').innerHTML = '<tr><td colspan="6" class="err">' + esc(e.message) + '</td></tr>';
+  });
+}
+$('refreshBtn').onclick = loadLive;
+loadLive();
+
+/* --- Launch transaction building: Ammora SDK lazy import, ABI fallback --- */
+function encStr(s) {
+  var b = new TextEncoder().encode(s), h = '';
+  for (var i = 0; i < b.length; i++) h += b[i].toString(16).padStart(2, '0');
+  return word(b.length) + h.padEnd(Math.ceil(b.length / 32) * 64, '0');
+}
+function encodeCreateLaunch(name, symbol, meta, creatorMeta, configId, decimals) {
+  var parts = [name, symbol, meta, creatorMeta].map(encStr);
+  var off = 6 * 32, heads = [];
+  parts.forEach(function (p) { heads.push(word(off)); off += p.length / 2; });
+  return SEL.createLaunch + heads.join('') + word(configId) + word(decimals) + parts.join('');
+}
+
+var sdkPromise = null;
+function loadSdk() {
+  if (!sdkPromise) {
+    sdkPromise = Promise.race([
+      import('https://esm.sh/@ammora-protocol/sdk@0.4.4'),
+      new Promise(function (_, rej) {
+        setTimeout(function () { rej(new Error('SDK load timeout')); }, 15000);
+      })
+    ]).catch(function (e) { sdkPromise = null; throw e; });
+  }
+  return sdkPromise;
+}
+
+function buildTx() {
+  var id = BigInt($('configId').value || '0');
+  var name = $('tokName').value.trim() || 'GiwaLaunch Demo';
+  var symbol = ($('tokSymbol').value.trim() || 'GLD').toUpperCase();
+  var meta = $('tokMeta').value.trim();
+  return fetchConfig(id).then(function (c) {
+    if (!c.enabled) throw new Error('Config #' + id + ' is disabled');
+    var fallback = function (why) {
+      return { id: id, cfg: c.cfg, via: 'built-in ABI encoder (' + why + ')',
+               data: encodeCreateLaunch(name, symbol, meta, '', id, c.cfg.tokenDecimals),
+               value: c.cfg.poolCreationFee };
+    };
+    return loadSdk().then(function (sdk) {
+      var tx = sdk.buildCreateAmmoraV4Launch({
+        name: name, symbol: symbol, metadataURI: meta, creatorMetadataURI: '',
+        tokenDecimals: c.cfg.tokenDecimals
+      }, id, c.cfg.poolCreationFee);
+      return { id: id, cfg: c.cfg, via: 'Ammora SDK buildCreateAmmoraV4Launch',
+               data: tx.data, value: BigInt(tx.value) };
+    }).catch(function () { return fallback('SDK CDN unreachable'); });
+  });
+}
+
+$('simulateBtn').onclick = function () {
+  $('launchResult').textContent = 'Simulating via eth_call…';
+  buildTx().then(function (t) {
+    return rpc('eth_call', [{
+      from: account || SIM_FROM, to: FACTORY, data: t.data,
+      value: '0x' + t.value.toString(16)
+    }, 'latest']).then(function (ret) {
+      $('launchResult').innerHTML =
+        '<span class="ok">Simulation OK</span> — Config #' + t.id +
+        ', value ' + fmtUnits(t.value, 18) + ' ETH, built via ' + esc(t.via) + '<br>' +
+        'Predicted token/curve return: <span class="mono">' + esc(ret) + '</span><br>' +
+        'Calldata: ' + t.data.slice(0, 42) + '… (' + (t.data.length - 2) / 2 + ' bytes) → factory ' + FACTORY;
+    });
+  }).catch(function (e) {
+    $('launchResult').innerHTML = '<span class="err">Simulation failed: ' + esc(e.message) +
+      (e.data ? ' (' + esc(e.data) + ')' : '') + '</span>';
+  });
+};
+
+$('connectBtn').onclick = function () {
+  if (!window.ethereum) {
+    $('walletInfo').innerHTML = '<span class="err">No injected wallet found. Open this page in Bitget Wallet / MetaMask browser.</span>';
+    return;
+  }
+  window.ethereum.request({ method: 'eth_requestAccounts' }).then(function (accounts) {
+    account = accounts[0];
+    return window.ethereum.request({
+      method: 'wallet_switchEthereumChain', params: [{ chainId: '0x164ce' }]
+    }).catch(function (e) {
+      if (e && e.code === 4902) {
+        return window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
+          chainId: '0x164ce', chainName: 'GIWA Sepolia',
+          nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+          rpcUrls: [RPC], blockExplorerUrls: [EXPLORER]
+        }] });
+      }
+      throw e;
+    });
+  }).then(function () {
+    return rpc('eth_getBalance', [account, 'latest']);
+  }).then(function (balHex) {
+    $('walletInfo').innerHTML = 'Connected: <span class="mono">' + account + '</span> · ' +
+      fmtUnits(BigInt(balHex), 18) + ' GIWA Sepolia ETH (testnet)';
+    $('connectBtn').textContent = 'Wallet connected';
+    $('launchBtn').disabled = false;
+  }).catch(function (e) {
+    $('walletInfo').innerHTML = '<span class="err">' + esc(e.message || e) + '</span>';
+  });
+};
+
+$('launchBtn').onclick = function () {
+  if (!account) return;
+  $('launchResult').textContent = 'Preparing transaction… review it in your wallet.';
+  buildTx().then(function (t) {
+    return window.ethereum.request({ method: 'eth_sendTransaction', params: [{
+      from: account, to: FACTORY, data: t.data, value: '0x' + t.value.toString(16)
+    }] }).then(function (hash) {
+      $('launchResult').innerHTML =
+        '<span class="ok">Launch submitted</span> under Config #' + t.id + '<br>Tx: <a target="_blank" href="' +
+        EXPLORER + '/tx/' + hash + '">' + hash + '</a>';
+    });
+  }).catch(function (e) {
+    $('launchResult').innerHTML = '<span class="err">' + esc(e.message || e) + '</span>';
+  });
+};
+
+/* --- Bonding-curve trade + graduation: Ammora SDK 0.4.4 curve client --- */
+var viemPromise = null, lastPlan = null, lastCurveState = null;
+function loadViem() {
+  if (!viemPromise) {
+    viemPromise = Promise.race([
+      import('https://esm.sh/viem@2.55.18'),
+      new Promise(function (_, rej) { setTimeout(function () { rej(new Error('viem load timeout')); }, 15000); })
+    ]).catch(function (e) { viemPromise = null; throw e; });
+  }
+  return viemPromise;
+}
+function curveClient() {
+  var curve = $('curveAddr').value.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(curve)) return Promise.reject(new Error('Enter a valid curve address (0x…)'));
+  return Promise.all([loadSdk(), loadViem()]).then(function (m) {
+    var sdk = m[0], viem = m[1];
+    var client = viem.createPublicClient({ transport: viem.http(RPC) });
+    return { sdk: sdk, client: client, curve: curve,
+             cc: new sdk.AmmoraV4LaunchCurveClient(client, curve,
+               { launchFactory: FACTORY, feePolicy: FEE_POLICY }) };
+  });
+}
+function parseUnits(s, dec) {
+  s = String(s).trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) throw new Error('Amount must be a positive decimal number');
+  var p = s.split('.'), frac = (p[1] || '').slice(0, dec).padEnd(dec, '0');
+  var v = BigInt(p[0]) * (10n ** BigInt(dec)) + (frac ? BigInt(frac) : 0n);
+  if (v <= 0n) throw new Error('Amount must be > 0');
+  return v;
+}
+function statusName(s) {
+  return ['inactive', 'active (bonding curve)', 'ReadyToMigrate', 'migrated / graduated'][s] || ('status ' + s);
+}
+function showState(st) {
+  lastCurveState = st;
+  return 'Status: <b>' + statusName(st.status) + '</b> · curve fee ' +
+    (st.currentFeeBps / 100) + '% (owner preference 1.5%)<br>' +
+    'Token: ' + st.baseToken + '<br>Quote token: ' + st.quoteToken + '<br>' +
+    'Reserves: base ' + st.baseReserve + ' · quote ' + st.quoteReserve + ' (raw)<br>' +
+    'Migration quote target: ' + st.migrationQuoteThreshold + ' (raw)<br>' +
+    'Canonical pool: ' + st.canonicalPool;
+}
+$('quoteBtn').onclick = function () {
+  $('tradeResult').textContent = 'Quoting via Ammora SDK 0.4.4…';
+  lastPlan = null; $('tradeBtn').disabled = true; $('approveBtn').disabled = true;
+  var side = $('tradeSide').value, baseForQuote = side === 'sell';
+  var amount, slippage;
+  try {
+    amount = parseUnits($('tradeAmount').value, Number($('tradeDecimals').value || 18));
+    slippage = Number($('tradeSlippage').value || 100);
+  } catch (e) { $('tradeResult').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; return; }
+  curveClient().then(function (c) {
+    return c.cc.getState().then(function (st) {
+      if (st.status !== 1) throw new Error('Curve is ' + statusName(st.status) + ' — no bonding-curve trade. See graduation view.');
+      var planArgs = {
+        includedAmountIn: amount, baseForQuote: baseForQuote, allowPartialFill: false,
+        slippageBps: slippage, recipient: account || SIM_FROM,
+        deadline: BigInt(Math.floor(Date.now() / 1000) + 1200)
+      };
+      return c.cc.planSwapExactInput(planArgs).then(function (plan) {
+        lastPlan = plan;
+        var q = plan.quote;
+        $('tradeResult').innerHTML = showState(st) + '<br><span class="ok">Quote OK</span> (' + side + ')' +
+          '<br>Amount in (raw): ' + q.amountIn + ' · expected out (raw): ' + q.amountOut +
+          '<br>Minimum out after slippage (raw): ' + q.minimumAmountOut +
+          '<br>Curve fee (raw): ' + q.fee +
+          '<br>Approval needed: ' + plan.approvalRequirement.amount + ' of ' + plan.approvalRequirement.token +
+          ' to spender ' + plan.approvalRequirement.spender +
+          (account ? '<br>Review, then approve (if needed) and execute.' :
+                     '<br><span class="warn">Connect wallet to approve / execute.</span>');
+        $('approveBtn').disabled = !account;
+        $('tradeBtn').disabled = !account;
+      });
+    });
+  }).catch(function (e) {
+    $('tradeResult').innerHTML = '<span class="err">Quote failed: ' + esc(e.message || e) + '</span>';
+  });
+};
+function sendTx(tx, label, outId) {
+  return window.ethereum.request({ method: 'eth_sendTransaction', params: [{
+    from: account, to: tx.to, data: tx.data,
+    value: '0x' + BigInt(tx.value || 0n).toString(16)
+  }] }).then(function (hash) {
+    $(outId).innerHTML += '<br><span class="ok">' + label + ' submitted</span>: <a target="_blank" href="' +
+      EXPLORER + '/tx/' + hash + '">' + hash + '</a>';
+    return hash;
+  });
+}
+$('approveBtn').onclick = function () {
+  if (!account || !lastPlan) return;
+  var r = lastPlan.approvalRequirement;
+  var data = '0x095ea7b3' + r.spender.slice(2).toLowerCase().padStart(64, '0') + word(r.amount);
+  sendTx({ to: r.token, data: data, value: 0n }, 'Approval', 'tradeResult')
+    .catch(function (e) { $('tradeResult').innerHTML += '<br><span class="err">' + esc(e.message || e) + '</span>'; });
+};
+$('tradeBtn').onclick = function () {
+  if (!account || !lastPlan) return;
+  sendTx(lastPlan.transaction, 'Trade', 'tradeResult')
+    .catch(function (e) { $('tradeResult').innerHTML += '<br><span class="err">' + esc(e.message || e) + '</span>'; });
+};
+$('gradBtn').onclick = function () {
+  $('gradResult').textContent = 'Reading curve state via Ammora SDK 0.4.4…';
+  $('migrateBtn').disabled = true;
+  curveClient().then(function (c) {
+    return c.client.getBlockNumber().then(function (bn) {
+      return Promise.all([c.cc.getStateAtBlock(bn), c.cc.getMigrationProgressAtBlock(bn)])
+        .then(function (r) {
+          var st = r[0], prog = r[1];
+          var pct = Math.min(100, prog.progressBps / 100);
+          $('gradBar').style.width = pct + '%';
+          $('gradResult').innerHTML = showState(st) +
+            '<br>Graduation progress: ' + pct.toFixed(2) + '% (' + prog.current + ' / ' + prog.target + ' raw)' +
+            '<br>Ready to migrate: ' + prog.ready + ' · migrated: ' + prog.migrated +
+            (prog.migrated ? '<br><span class="ok">Graduated — trade on canonical pool ' + prog.canonicalPool + '</span>' : '');
+          $('migrateBtn').disabled = !(account && prog.ready && !prog.migrated);
+          if (prog.ready && !prog.migrated && !account)
+            $('gradResult').innerHTML += '<br><span class="warn">Connect wallet to migrate.</span>';
+        });
+    });
+  }).catch(function (e) {
+    $('gradResult').innerHTML = '<span class="err">Graduation check failed: ' + esc(e.message || e) + '</span>';
+  });
+};
+$('migrateBtn').onclick = function () {
+  if (!account) return;
+  curveClient().then(function (c) { return c.cc.planMigrate(); })
+    .then(function (plan) { return sendTx(plan.transaction, 'Migration', 'gradResult'); })
+    .catch(function (e) { $('gradResult').innerHTML += '<br><span class="err">' + esc(e.message || e) + '</span>'; });
+};
+</script>
+</body>
+</html>
